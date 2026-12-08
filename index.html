@@ -309,6 +309,27 @@
   .chip.zero{opacity:.42}
   .chip.zero:not(.on){pointer-events:none}
   .filterbar .chip:focus-visible{outline:2px solid var(--mint);outline-offset:1px}
+  /* ---- HLA type-ahead: the mobile allele picker (free text + dropdown) on a
+          desktop list. Pills and options are data-lf chips in disguise, so the
+          existing filter handler drives them; only this layout is new. ---- */
+  .hlabox{position:relative;display:inline-flex;flex-wrap:wrap;align-items:center;gap:5px}
+  .hlapick .hlax{margin-left:5px;font-weight:700;color:var(--teal)}
+  .hlaq{border:1px solid var(--line);border-radius:7px;padding:3px 9px;font-size:12px;
+        min-width:190px;background:var(--paper);color:inherit}
+  .hlaq:focus{outline:none;border-color:var(--mint);box-shadow:0 0 0 2px #DEF5EF}
+  .hlamenu{display:none;position:absolute;top:calc(100% + 4px);left:0;z-index:30;
+           min-width:244px;max-height:280px;overflow:auto;background:var(--paper);
+           border:1px solid var(--line);border-radius:10px;padding:4px;
+           box-shadow:0 8px 24px rgba(0,0,0,.14)}
+  .hlabox:focus-within .hlamenu{display:block}
+  .hlaopt{display:flex;align-items:center;gap:8px;width:100%;text-align:left;border:0;
+          background:none;cursor:pointer;padding:5px 9px;border-radius:7px;font-size:12px;
+          color:inherit;font-variant-numeric:tabular-nums}
+  .hlaopt .chipn{margin-left:auto}
+  .hlaopt:hover{background:#DEF5EF}
+  .hlaopt.hidden{display:none}
+  .hlaopt.zero{opacity:.45;pointer-events:none}
+  .hlaopt.noopt{color:var(--mute);cursor:default}
   .fmore>summary,.fcollapse>summary{cursor:pointer;color:var(--teal);font-weight:700;
             list-style:none}
   .fmore>summary::-webkit-details-marker,
@@ -2738,15 +2759,21 @@ const FACETS = {
     name: uid => { const r = Store.get('illumina_runs', uid); return r ? (r.run_code || r.name || uid) : uid; },
   },
   // HLA alleles tagged onto a reagent's free text by allele_mhc2_store.sql —
-  // canonical IMGT strings, so the value IS the chip label (no name mapper). The
-  // same tags the mobile 🧬 HLA search reads; a row carries 0, 1 (a single
-  // chain) or 2 (an α/β class-II pair).
+  // canonical IMGT strings, so the typed value IS the option label (no name
+  // mapper). The same tags the mobile 🧬 HLA search reads; a row carries 0, 1 (a
+  // single chain) or 2 (an α/β class-II pair). Rendered as a type-ahead
+  // (`typeahead`) rather than a chip wall: a table can carry scores of distinct
+  // alleles, so you type a fragment (C*, 02:01, DQB1) and pick from the matches,
+  // exactly as mobile does.
   allele: {
     label: 'HLA allele',
+    typeahead: true,
+    placeholder: 'type an allele — C*, 02:01, DQB1…',
     value: (table, row) => [row.mhc_allele_1, row.mhc_allele_2].filter(Boolean),
     hint: 'HLA alleles found in reagent free text, resolved to canonical IMGT names. '
-      + 'A reagent carries one chain (a monomer) or two (an α/β pair). Pick one to list '
-      + 'every reagent carrying it; combine with the search box or other filters to narrow.',
+      + 'A reagent carries one chain (a monomer) or two (an α/β pair). Type a fragment '
+      + 'and pick an allele to list every reagent carrying it; combine with the search '
+      + 'box or other filters to narrow.',
   },
 };
 
@@ -28665,6 +28692,33 @@ function facetBar(table, base) {
         .localeCompare(String(facetLabel(table, name, b[0])), undefined, { numeric: true });
     });
     const def = facetDef(table, name);
+    if (def.typeahead) {
+      // Free-text-with-dropdown picker (mobile's 🧬 HLA search, now on the desktop
+      // list) in place of a wall of chips, for a facet a table can carry scores of.
+      // Options and pills are ordinary data-lf/data-v buttons, so a pick toggles
+      // listFilter and re-renders through the SAME path as a chip — only the layout
+      // differs. "not set" is dropped: this picks an allele, it is not a general
+      // facet. The menu filters in place on input (see the [data-alleleq] branch of
+      // the input listener) so the caret is never lost to a re-render.
+      const byLabel = chips.filter(([v]) => v !== '—').sort((a, b) =>
+        String(facetLabel(table, name, a[0])).localeCompare(
+          String(facetLabel(table, name, b[0])), undefined, { numeric: true }));
+      const lbl = v => esc(facetLabel(table, name, v));
+      const pills = byLabel.filter(([v]) => sel.has(v)).map(([v]) =>
+        `<button class="chip on hlapick" data-lf="${esc(name)}" data-v="${esc(v)}" `
+        + `title="Remove ${lbl(v)}">${lbl(v)}<span class="hlax">×</span></button>`).join('');
+      const opts = byLabel.filter(([v]) => !sel.has(v)).map(([v, n]) =>
+        `<button class="hlaopt${n ? '' : ' zero'}" data-lf="${esc(name)}" data-v="${esc(v)}" `
+        + `data-key="${esc(String(v).toLowerCase())}">${lbl(v)}<span class="chipn">${n}</span></button>`).join('');
+      rows += `<div class="faxis"><span class="faxlabel" ${def.hint
+        ? `title="${esc(def.hint)}"` : ''}>${esc(def.label)}</span>`
+        + `<div class="hlabox" data-hlabox="${esc(name)}">${pills}`
+        + `<input class="hlaq" data-alleleq="${esc(name)}" type="search" autocomplete="off" `
+        + `autocapitalize="off" spellcheck="false" placeholder="${esc(def.placeholder || 'type to filter…')}">`
+        + `<div class="hlamenu">${opts}`
+        + `<div class="hlaopt noopt hidden">no matching allele</div></div></div></div>`;
+      continue;
+    }
     rows += `<div class="faxis"><span class="faxlabel" ${def.hint
       ? `title="${esc(def.hint)}"` : ''}>${esc(def.label)}</span>`
       + chips.map(([v, n]) => `<button class="chip ${sel.has(v) ? 'on' : ''}${
@@ -30771,6 +30825,26 @@ function download(name, text, type = 'application/json') {
 /* Keep an edited virusID in the make-viruses plan, so a re-render (or reading
  * the plan from code) sees what the user typed, not the minted placeholder. */
 document.addEventListener('input', e => {
+  // HLA type-ahead: narrow the open allele dropdown to what was typed, in place,
+  // so the caret survives (a full render() would rebuild the input and lose it).
+  // Options carry data-key (lowercased allele); picking one is a data-lf button
+  // handled by the click listener, which re-renders through the normal facet path.
+  const aq = e.target && e.target.closest && e.target.closest('[data-alleleq]');
+  if (aq) {
+    const box = aq.closest('.hlabox');
+    if (box) {
+      const needle = aq.value.trim().toLowerCase();
+      let shown = 0;
+      box.querySelectorAll('.hlaopt:not(.noopt)').forEach(opt => {
+        const hit = !needle || (opt.dataset.key || '').includes(needle);
+        opt.classList.toggle('hidden', !hit);
+        if (hit) shown++;
+      });
+      const none = box.querySelector('.noopt');
+      if (none) none.classList.toggle('hidden', shown > 0);
+    }
+    return;
+  }
   const el = e.target && e.target.closest && e.target.closest('[data-mvid]');
   if (el && makeVirusPlan) {
     const i = Number(el.dataset.mvid);
