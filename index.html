@@ -2758,24 +2758,78 @@ const FACETS = {
     value: (table, row) => row.run_id || '',
     name: uid => { const r = Store.get('illumina_runs', uid); return r ? (r.run_code || r.name || uid) : uid; },
   },
-  // HLA alleles tagged onto a reagent's free text by allele_mhc2_store.sql —
-  // canonical IMGT strings, so the typed value IS the option label (no name
-  // mapper). The same tags the mobile 🧬 HLA search reads; a row carries 0, 1 (a
-  // single chain) or 2 (an α/β class-II pair). Rendered as a type-ahead
-  // (`typeahead`) rather than a chip wall: a table can carry scores of distinct
-  // alleles, so you type a fragment (C*, 02:01, DQB1) and pick from the matches,
-  // exactly as mobile does.
+  // Every HLA allele linked to a reagent — see alleleRowValues() below. The
+  // free-text mhc_allele_1/2 tags (allele_mhc2_store.sql) are class II ONLY, so
+  // this unions them with the class I / II alleles of the row's MHC construct
+  // (the structured mhc_plasmids panel) — otherwise HLA-A/B/C never appear.
+  // Canonical IMGT strings, so the typed value IS the option label (no name
+  // mapper); a reagent resolves to 0, 1 (a single chain / class I) or 2 (an α/β
+  // class-II pair) alleles. Rendered as a type-ahead, not a chip wall — a table
+  // carries scores of distinct alleles, so you type a fragment (C*, 02:01, DQB1)
+  // and pick from the matches, as the mobile 🧬 search does.
   allele: {
     label: 'HLA allele',
     typeahead: true,
     placeholder: 'type an allele — C*, 02:01, DQB1…',
-    value: (table, row) => [row.mhc_allele_1, row.mhc_allele_2].filter(Boolean),
-    hint: 'HLA alleles found in reagent free text, resolved to canonical IMGT names. '
-      + 'A reagent carries one chain (a monomer) or two (an α/β pair). Type a fragment '
-      + 'and pick an allele to list every reagent carrying it; combine with the search '
-      + 'box or other filters to narrow.',
+    value: (table, row) => alleleRowValues(table, row),
+    hint: 'Every HLA allele linked to this reagent — the class II tags in its free '
+      + 'text plus the class I / II alleles of its MHC construct — resolved to canonical '
+      + 'IMGT names. Type a fragment and pick an allele to list every reagent carrying '
+      + 'it; combine with the search box or other filters to narrow.',
   },
 };
+
+// ---- Structured HLA resolution ----------------------------------------------
+// The free-text mhc_allele_1/2 columns are filled by allele_mhc2_store.sql, which
+// is class II ONLY — a facet reading just those columns can never show HLA-A/B/C.
+// Class I (and in fact every allele) lives in the structured MHC panel: an
+// mhc_plasmids row carries allele_1 (class I / α) and allele_2 (class II β). We
+// reach it the way the mobile 🧬 search does and union it with the free-text tags,
+// so the picker lists every allele actually linked to a record:
+//   plasmids   → mhc_plasmids by plasmid_id
+//   viruses    → mhc_virus (virus_id → mhc_plasmid_id) → mhc_plasmids
+//   cell_lines → the MHC virus it was transduced with (virus_id), same map
+// Rebuilt once per render (app.js render() nulls _alleleIdx); the tables are
+// already in the Store, so this adds no network calls.
+var _alleleIdx = null;
+function alleleStructIdx() {
+  if (_alleleIdx) return _alleleIdx;
+  const cl = v => (v == null ? '' : String(v)).trim();
+  const byPlasmidId = new Map();     // plasmids.plasmid_id          -> Set(allele)
+  const byVirusId   = new Map();     // viruses / cell_lines virus_id -> Set(allele)
+  const S = (typeof Store !== 'undefined' && Store) ? Store : null;
+  if (S) {
+    const add = (map, k, a) => { k = cl(k); a = cl(a); if (!k || !a) return;
+      if (!map.has(k)) map.set(k, new Set()); map.get(k).add(a); };
+    const byUid = new Map();         // mhc_plasmids.uid -> [allele_1, allele_2]
+    for (const m of (S.all('mhc_plasmids') || [])) {
+      byUid.set(m.uid, [m.allele_1, m.allele_2]);
+      add(byPlasmidId, m.plasmid_id, m.allele_1);
+      add(byPlasmidId, m.plasmid_id, m.allele_2);
+    }
+    for (const v of (S.all('mhc_virus') || [])) {
+      const pair = byUid.get(v.mhc_plasmid_id); if (!pair) continue;
+      add(byVirusId, v.virus_id, pair[0]);
+      add(byVirusId, v.virus_id, pair[1]);
+    }
+  }
+  _alleleIdx = { byPlasmidId, byVirusId };
+  return _alleleIdx;
+}
+// Every HLA allele linked to a reagent row: free-text class II tags ∪ the class I/II
+// alleles of its MHC construct. Deduped; canonical IMGT strings in, so value === label.
+function alleleRowValues(table, row) {
+  const cl = v => (v == null ? '' : String(v)).trim();
+  const out = new Set();
+  const push = a => { a = cl(a); if (a) out.add(a); };
+  push(row.mhc_allele_1); push(row.mhc_allele_2);           // free-text (class II)
+  const idx = alleleStructIdx();                            // structured construct
+  let s = null;
+  if (table === 'plasmids') s = idx.byPlasmidId.get(cl(row.plasmid_id));
+  else if (table === 'viruses' || table === 'cell_lines') s = idx.byVirusId.get(cl(row.virus_id));
+  if (s) s.forEach(push);
+  return [...out];
+}
 
 /** A facet over one stored field, named after its own label. */
 function fieldFacet(key) {
@@ -30715,6 +30769,7 @@ function renderBatch() {
 
 function render() {
   _rIndex = null;
+  _alleleIdx = null;              // structured HLA index (schema.js), rebuilt per render
   renderNav();
   renderWarnBar();
   renderBatchBar();
